@@ -1,0 +1,347 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Simple WebSocket Chat</title>
+</head>
+
+<body>
+  <h2>Simple WebSocket Chat</h2>
+
+  <!-- Username and connection controls -->
+  <div>
+    <label for="username">Username:</label>
+    <input
+      id="username"
+      type="text"
+      placeholder="Enter username"
+      maxlength="30"
+    />
+
+    <button id="connectButton">Connect</button>
+
+    <p id="status">Not connected</p>
+    <p id="error"></p>
+  </div>
+
+  <hr>
+
+  <!-- Room, recipient, and message controls -->
+  <div>
+    <input
+      id="room"
+      type="text"
+      placeholder="Room name"
+      maxlength="50"
+    />
+
+    <button id="joinRoom">Join Room</button>
+    <button id="leaveRoom">Leave Room</button>
+
+    <input
+      id="recipient"
+      type="text"
+      placeholder="Recipient username (blank = everyone)"
+      maxlength="30"
+    />
+
+    <input
+      id="message"
+      type="text"
+      placeholder="Type a message"
+      maxlength="2000"
+    />
+
+    <button id="send">Send</button>
+  </div>
+
+  <h3>Online users</h3>
+  <ul id="onlineUsers"></ul>
+
+  <h3>Messages</h3>
+  <ul id="messages"></ul>
+
+  <script>
+    let socket = null;
+    let reconnectTimer = null;
+    let currentUsername = "";
+    let shouldReconnect = false;
+
+    const usernameInput = document.getElementById("username");
+    const messageInput = document.getElementById("message");
+    const recipientInput = document.getElementById("recipient");
+    const sendButton = document.getElementById("send");
+    const connectButton = document.getElementById("connectButton");
+    const status = document.getElementById("status");
+    const errorMessage = document.getElementById("error");
+    const messages = document.getElementById("messages");
+    const onlineUsersList = document.getElementById("onlineUsers");
+    const roomInput = document.getElementById("room");
+    const joinRoomButton = document.getElementById("joinRoom");
+    const leaveRoomButton = document.getElementById("leaveRoom");
+
+    // Display a message safely as text.
+    function displayMessage(text) {
+      const item = document.createElement("li");
+      item.textContent = text;
+      messages.appendChild(item);
+    }
+
+    // Request to join a room.
+    function joinRoom() {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        status.textContent = "Connect before joining a room";
+        return;
+      }
+
+      const roomName = roomInput.value.trim();
+
+      if (!roomName) {
+        errorMessage.textContent = "Enter a room name.";
+        return;
+      }
+
+      errorMessage.textContent = "";
+
+      socket.send(JSON.stringify({
+        type: "joinRoom",
+        room: roomName
+      }));
+    }
+
+    joinRoomButton.addEventListener("click", joinRoom);
+
+    // Request to leave a room.
+    function leaveRoom() {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        status.textContent = "Connect before leaving a room";
+        return;
+      }
+
+      const roomName = roomInput.value.trim();
+
+      if (!roomName) {
+        errorMessage.textContent = "Enter a room name.";
+        return;
+      }
+
+      errorMessage.textContent = "";
+
+      socket.send(JSON.stringify({
+        type: "leaveRoom",
+        room: roomName
+      }));
+    }
+
+    leaveRoomButton.addEventListener("click", leaveRoom);
+
+    // Establish a WebSocket connection.
+    function connect() {
+      if (!currentUsername) return;
+
+      // Avoid duplicate connections.
+      if (
+        socket &&
+        (
+          socket.readyState === WebSocket.CONNECTING ||
+          socket.readyState === WebSocket.OPEN
+        )
+      ) {
+        return;
+      }
+
+      clearTimeout(reconnectTimer);
+
+      const url =
+        "ws://localhost:8080?username=" +
+        encodeURIComponent(currentUsername);
+
+      console.log("Creating WebSocket connection");
+
+      socket = new WebSocket(url);
+      status.textContent = "Connecting...";
+
+      socket.onopen = () => {
+        status.textContent = "Connected as " + currentUsername;
+        console.log("WebSocket connected");
+      };
+
+      // Handle messages received from the server.
+      socket.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+
+          // Online-user list.
+          if (data.type === "onlineUsers") {
+            onlineUsersList.replaceChildren();
+
+            data.users.forEach((username) => {
+              const item = document.createElement("li");
+              item.textContent = username;
+              onlineUsersList.appendChild(item);
+            });
+
+            return;
+          }
+
+          // Room-join confirmation.
+          if (data.type === "roomJoined") {
+            displayMessage("You joined room: " + data.room);
+            return;
+          }
+
+          // Room-leave confirmation.
+          if (data.type === "roomLeft") {
+            displayMessage("You left room: " + data.room);
+            return;
+          }
+
+          // Private message.
+          if (data.type === "privateMessage") {
+            displayMessage(
+              "[Private] " + data.from + ": " + data.text
+            );
+            return;
+          }
+
+          // Room message.
+          if (data.type === "roomMessage") {
+            displayMessage(
+              "[Room: " + data.room + "] " +
+              data.from + ": " + data.text
+            );
+            return;
+          }
+
+          // Server error.
+          if (data.type === "error") {
+            errorMessage.textContent = data.message;
+            return;
+          }
+
+          // Public message.
+          if (
+            typeof data.username === "string" &&
+            typeof data.text === "string"
+          ) {
+            displayMessage(data.username + ": " + data.text);
+          }
+        } catch (error) {
+          console.log("Invalid message received from server");
+        }
+      };
+
+      // Handle disconnection and reconnect.
+      socket.onclose = () => {
+        console.log("WebSocket disconnected");
+
+        if (shouldReconnect && currentUsername) {
+          status.textContent = "Disconnected. Reconnecting...";
+
+          clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(connect, 2000);
+        } else {
+          status.textContent = "Disconnected";
+        }
+      };
+
+      socket.onerror = () => {
+        status.textContent = "Connection error";
+      };
+    }
+
+    // Connect when the user clicks Connect.
+    connectButton.onclick = () => {
+      const name = usernameInput.value.trim();
+
+      if (!name) {
+        status.textContent = "Please enter a username";
+        return;
+      }
+
+      if (name.length > 30) {
+        status.textContent =
+          "Username must be 30 characters or fewer";
+        return;
+      }
+
+      if (
+        socket &&
+        (
+          socket.readyState === WebSocket.CONNECTING ||
+          socket.readyState === WebSocket.OPEN
+        )
+      ) {
+        status.textContent =
+          "Already connected. Use one username per tab.";
+        return;
+      }
+
+      currentUsername = name;
+      shouldReconnect = true;
+
+      connect();
+    };
+
+    // Send a private, room, or public message.
+    function sendMessage() {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        status.textContent = "Connect before sending messages";
+        return;
+      }
+
+      errorMessage.textContent = "";
+
+      const text = messageInput.value.trim();
+      const recipient = recipientInput.value.trim();
+
+      if (!text) return;
+
+      if (text.length > 2000) {
+        errorMessage.textContent =
+          "Message must be 2000 characters or fewer.";
+        return;
+      }
+
+      if (recipient) {
+        // Private message takes priority if a recipient is entered.
+        socket.send(JSON.stringify({
+          type: "private",
+          to: recipient,
+          text: text
+        }));
+      } else {
+        const roomName = roomInput.value.trim();
+
+        if (roomName) {
+          // Room message.
+          socket.send(JSON.stringify({
+            type: "roomMessage",
+            room: roomName,
+            text: text
+          }));
+        } else {
+          // Public message.
+          socket.send(JSON.stringify({
+            text: text
+          }));
+        }
+      }
+
+      messageInput.value = "";
+      messageInput.focus();
+    }
+
+    sendButton.addEventListener("click", sendMessage);
+
+    // Press Enter to send a message.
+    messageInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        sendMessage();
+      }
+    });
+  </script>
+</body>
+</html>
